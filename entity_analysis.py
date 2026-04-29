@@ -15,6 +15,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import spacy
 
+from itertools import combinations
+
 
 def load_corpus(filepath="data/climate_articles.csv"):
     """Load the climate articles dataset.
@@ -26,7 +28,8 @@ def load_corpus(filepath="data/climate_articles.csv"):
         DataFrame with columns: id, text, source, language, category.
     """
     # TODO: Load the CSV and return the DataFrame unchanged
-    pass
+    df = pd.read_csv(filepath)
+    return df
 
 
 def preprocess_corpus(df):
@@ -52,7 +55,24 @@ def preprocess_corpus(df):
     # TODO: Copy df, apply unicodedata.normalize('NFC', t) to each
     #       text, branch on language for English vs. Arabic handling,
     #       write results into a new `processed_text` column
-    pass
+    processed_df = df.copy()
+
+    def normalize_text(row):
+        normalized = unicodedata.normalize("NFC", row["text"])
+
+        if row["language"] == "en":
+            return normalized
+        elif row["language"] == "ar":
+            return normalized   # or ""
+        else:
+            return normalized
+
+    processed_df["processed_text"] = processed_df.apply(
+        normalize_text,
+        axis=1
+    )
+
+    return processed_df
 
 
 def run_ner_pipeline(df, nlp):
@@ -68,7 +88,29 @@ def run_ner_pipeline(df, nlp):
     """
     # TODO: Filter df to language == 'en', process each text with nlp,
     #       collect entities into rows, return as a DataFrame
-    pass
+
+    english_df = df[df["language"] == "en"]
+
+    entity_rows = []
+
+    for _, row in english_df.iterrows():
+        text_id = row["id"]
+        text = row["text"]
+
+        doc = nlp(text)
+
+        for ent in doc.ents:
+            entity_rows.append({
+                "text_id": text_id,
+                "entity_text": ent.text,
+                "entity_label": ent.label_,
+                "start_char": ent.start_char,
+                "end_char": ent.end_char
+            })
+
+    entity_df = pd.DataFrame(entity_rows)
+
+    return entity_df
 
 
 def aggregate_entity_stats(entity_df, articles_df):
@@ -98,7 +140,68 @@ def aggregate_entity_stats(entity_df, articles_df):
     # TODO: Count entity frequencies (top 20), compute label totals,
     #       build co-occurrence pairs, and join on articles_df.id to
     #       compute per-category entity-label counts
-    pass
+
+    # Top entities
+    top_entities = (
+        entity_df
+        .groupby(["entity_text", "entity_label"])
+        .size()
+        .reset_index(name="count")
+        .sort_values("count", ascending=False)
+        .head(20)
+    )
+
+    # Label counts
+    label_counts = entity_df["entity_label"].value_counts().to_dict()
+
+    # Co-occurrence
+    co_occurrence_counts = {}
+
+    for text_id, group in entity_df.groupby("text_id"):
+        unique_entities = group["entity_text"].unique()
+
+        for pair in combinations(sorted(unique_entities), 2):
+            co_occurrence_counts[pair] = (
+                co_occurrence_counts.get(pair, 0) + 1
+            )
+
+    co_occurrence = pd.DataFrame([
+        {
+            "entity_a": pair[0],
+            "entity_b": pair[1],
+            "co_count": count
+        }
+        for pair, count in co_occurrence_counts.items()
+    ])
+
+    if not co_occurrence.empty:
+        co_occurrence = (
+            co_occurrence[co_occurrence["co_count"] >= 2]
+            .sort_values("co_count", ascending=False)
+            .head(50)
+        )
+
+    # Per-category stats
+    merged = entity_df.merge(
+        articles_df[["id", "category"]],
+        left_on="text_id",
+        right_on="id",
+        how="left"
+    )
+
+    per_category = (
+        merged
+        .groupby(["category", "entity_label"])
+        .size()
+        .reset_index(name="count")
+    )
+
+    return {
+        "top_entities": top_entities,
+        "label_counts": label_counts,
+        "co_occurrence": co_occurrence,
+        "per_category": per_category
+    }
 
 
 def visualize_entity_distribution(stats, output_path="entity_distribution.png"):
